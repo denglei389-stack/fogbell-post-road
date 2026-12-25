@@ -50,7 +50,7 @@ def play(browser, size, order):
 
     def shot(name):
         if directory := os.getenv("CAPTURE"):
-            page.screenshot(path=Path(directory) / f"{size[0]}-{name}.png")
+            page.screenshot(path=Path(directory) / f"{size[0]}-{name}.jpg", quality=91)
     keyboard = page.keyboard
     held = set()
 
@@ -106,6 +106,16 @@ def play(browser, size, order):
     keyboard.up("e")
     assert tick()["mode"] == "sail"
     for i, name in enumerate(order):
+        if i == 0:
+            keyboard.press("Space")
+            assert page.evaluate("window.__fogbell.state.gust") > 0
+            keyboard.down("w")
+            assert tick(5)["vy"] < -90
+            keyboard.up("w")
+            tick(21)
+            keyboard.press("l")
+            assert "Lost mail" in tick()["quest"]
+            keyboard.press("l")
         dock, gear, tower, landing = STOPS[name]
         s = act(dock, 145, "Land at")
         assert s["mode"] == "walk" and s["vx"] == s["vy"] == 0, s
@@ -118,11 +128,17 @@ def play(browser, size, order):
             s = act(tower, 75, "Bring")
             assert not s["bells"] and not s["gears"], s
         s = act(gear, 50, "Pick up", click=(i == 1))
+        tick(8)
+        shot(name + "-gear")
         assert s["gears"] == 1 and name in s["quest"].lower(), s
         if size[0] > 600:
             site = {"pine": (560,1180), "bell": (2050,1230), "crown": (1120,470)}[name]
+            keyboard.press("l")
+            assert "Recover" in tick()["quest"]
             s = act(site, 42, "Recover")
             assert s["letters"] == i+1, s
+            if i < 2:
+                keyboard.press("l")
             keyboard.press("e")
             assert tick()["letters"] == i+1
         s = act(tower, 70, "Mend")

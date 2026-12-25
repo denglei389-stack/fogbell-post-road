@@ -30,6 +30,15 @@ order. The compass and gold ring mark the current objective. After the
 third repair, sail to the gold buoy and press E. Recovering letters at
 the ruin, Bell arch and Mist shrine is optional.
 
+Press **L** to alternate between the next missing letter and the main route.
+Hold a direction under sail and press **Space** to catch a 1.2-second
+tailwind. Its seven-second cooldown drops by a second for each recovered
+letter on subsequent uses. Steer against your drift to brake.
+
+The optimization screenshots come from the desktop run below with
+`CAPTURE=/tmp/voyage` (crown, signal, bell, win in that order). The
+original shots.json describes the earlier staged views only.
+
 ## Local regression test
 
 With `node serve.ts` running, use `python tests/voyage.py` in a second

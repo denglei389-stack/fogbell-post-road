@@ -274,6 +274,27 @@ export function makeRenderer(canvas) {
     const p = project(state, tower.x, tower.y, Math.max(0, h));
     const z = state.zoom;
     shadow(p, 30 * z);
+    // Each beacon has its own silhouette and livery.
+    const pine = tower.id === 'pine-tower', crown = tower.id === 'crown-tower';
+    const enamel = pine ? '#15765e' : crown ? '#68489c' : '#c74627';
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.scale(z, z);
+    ctx.fillStyle = enamel;
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.scale(side, 1);
+      ctx.beginPath();
+      ctx.moveTo(10, -88);
+      ctx.lineTo(crown ? 38 : 26, crown ? -122 : -70);
+      ctx.lineTo(pine ? 50 : 34, -12);
+      ctx.lineTo(12, 0);
+      ctx.fill();
+      ctx.fillStyle = '#ffe097';
+      ctx.fillRect(19, -64, 7, 30);
+      ctx.restore();
+    }
+    ctx.restore();
     // Stone shaft with a warm window, bell chamber and copper roof.
     ctx.fillStyle = rgb([168, 158, 146].map(v => v * light.tint));
     ctx.beginPath();
@@ -284,10 +305,24 @@ export function makeRenderer(canvas) {
     ctx.fillRect(p.x - 17 * z, p.y - 116 * z, 34 * z, 26 * z);
     ctx.fillStyle = lit ? '#ffd76a' : '#5a5148';
     ctx.beginPath(); ctx.arc(p.x, p.y - 103 * z, 8 * z, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = rgb([64, 140, 140].map(v => v * light.tint));
+    ctx.fillStyle = enamel;
     ctx.beginPath();
     ctx.moveTo(p.x - 24 * z, p.y - 116 * z); ctx.lineTo(p.x + 24 * z, p.y - 116 * z);
     ctx.lineTo(p.x, p.y - 148 * z); ctx.closePath(); ctx.fill();
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.scale(z, z);
+    ctx.fillStyle = enamel;
+    for (const y of [-84, -33]) ctx.fillRect(-21, y, 42, 8);
+    ctx.fillStyle = '#ffdb84';
+    ctx.fillRect(-24, -118, 48, 3);
+    ctx.fillRect(-1, -158, 2, 18);
+    ctx.beginPath();
+    ctx.moveTo(0, -158);
+    ctx.lineTo(38, -151 + 3 * Math.sin(state.time * 4));
+    ctx.lineTo(0, -145);
+    ctx.fill();
+    ctx.restore();
     ctx.fillStyle = lit ? '#ffe9a8' : '#3c3a36';
     ctx.fillRect(p.x - 5 * z, p.y - 62 * z, 10 * z, 16 * z);
     if (lit) {
@@ -638,6 +673,16 @@ export function makeRenderer(canvas) {
     ctx.fillText(`Bells  ${state.bellsLit}/3     Gears  ${state.gears}     Letters  ${state.letters.size}/${LETTERS.length}`,
       left, gap + height - 18, width - 28);
 
+    if (!small && !state.signaled) {
+      panel(gap, gap + height + 6, width, 34, 0.86);
+      ctx.fillStyle = '#ffda81';
+      const mail = state.letters.size === LETTERS.length ? 'All mail safe' :
+        state.mailGuide ? 'L  •  Bell route' : 'L  •  Track letters';
+      const wind = state.gust ? 'TAILWIND!' : state.recharge ?
+        'Wind in ' + Math.ceil(state.recharge) + 's' : 'Space  •  Tailwind';
+      ctx.fillText(mail + '     /     ' + (state.mode === 'sail' ? wind :
+        'Each letter: −1s cooldown'), left, gap + height + 23, width - 28);
+    }
     // The brass compass always points at the gold ring on the chart.
     if (state.target) {
       const focus = state.mode === 'sail' ? state.boat : state.player;
@@ -730,6 +775,18 @@ export function makeRenderer(canvas) {
     drawables.sort((a, b) => a.y - b.y);
     for (const d of drawables) d.fn();
     drawLetters(state);
+    if (state.screen === 'play' && state.target) {
+      const a = state.player, b = state.target;
+      const distance = Math.hypot(b.x - a.x, b.y - a.y);
+      // Dotted bearing fades into the chart, leaving the scenery readable.
+      for (let d = 48 + (state.time * 48) % 26; d < Math.min(distance - 32, 270); d += 26) {
+        const x = a.x + (b.x - a.x) * d / distance;
+        const y = a.y + (b.y - a.y) * d / distance;
+        const point = project(state, x, y, Math.max(0, groundHeight(x, y)) + 6);
+        ctx.fillStyle = 'rgba(255,225,128,' + (1 - d / 310) + ')';
+        ctx.beginPath(); ctx.arc(point.x, point.y, 4, 0, Math.PI * 2); ctx.fill();
+      }
+    }
     drawCharacter(state);
     drawMist(state, light);
     if (light.sun < 0.35) {

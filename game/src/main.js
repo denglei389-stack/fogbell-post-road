@@ -37,6 +37,9 @@ const state = {
   dock: DOCKS[0],
   target: null,
   signaled: false,
+  mailGuide: false,
+  gust: 0,
+  recharge: 0,
 };
 
 const keys = new Set();
@@ -48,6 +51,14 @@ addEventListener('keydown', e => {
   initAudio();
   if (state.screen === 'title' && (k === 'enter' || k === ' ')) startGame();
   else if (state.screen === 'win' && k === 'r') location.reload();
+  else if (state.screen === 'play' && !state.signaled && state.letters.size < LETTERS.length && k === 'l') {
+    state.mailGuide = !state.mailGuide;
+    toast(state.mailGuide ? 'Letter hunt • L restores the bell route' : 'Following the bell route');
+  } else if (k === ' ' && state.mode === 'sail' && !state.signaled && !state.recharge) {
+    state.gust = 1.2;
+    state.recharge = 7 - state.letters.size;
+    sfx.pickup();
+  }
   else if (k === 'e') interact();
   else if (k === 'm') toast(toggleMute() ? 'Sound off' : 'Sound on');
 });
@@ -62,7 +73,7 @@ canvas.addEventListener('pointerdown', () => {
 function startGame() {
   state.screen = 'play';
   state.startedAt = state.time;
-  toast('Walk north with W. Press E by the boat.');
+  toast('Follow the gold needle • W to walk, E to board');
 }
 
 function say(text) { statusEl.textContent = text; }
@@ -80,6 +91,17 @@ function questUpdate() {
   if (state.screen === 'win') return guide(null, 'The mail ship is home.');
   if (state.signaled) return guide(null, 'Signal received! Watch the ship sail home.');
   const { boat, dock, gearsTaken, towersLit } = state;
+  if (state.mailGuide && state.letters.size < LETTERS.length) {
+    const remaining = LETTERS.filter(l => !state.letters.has(l.letter));
+    const port = l => nearest(DOCKS, l.x, l.y, Infinity);
+    const local = remaining.find(l => port(l) === dock);
+    if (state.mode === 'walk') {
+      if (local) return guide(local, 'Recover the letter at ' + local.label + '.');
+      return guide(boat, 'Board to search the next island.');
+    }
+    const destination = nearest(remaining.map(port), boat.x, boat.y, Infinity);
+    return guide(destination, 'Lost mail • Land at ' + destination.name);
+  }
   const missing = g => !gearsTaken.has(g.id);
   const broken = t => !towersLit.has(t.id);
   if (state.mode === 'walk') {
@@ -170,6 +192,7 @@ function interact() {
     } else toast(tower.name + ' rings again!');
   } else if (letter) {
     state.letters.add(letter.letter);
+    if (state.letters.size === LETTERS.length) state.mailGuide = false;
     sfx.pickup();
     toast('“' + letter.note + '”');
   } else if (board) {
@@ -218,7 +241,10 @@ function updateWalk(dt) {
 function updateSail(dt) {
   const { dx, dy, active } = inputVector();
   const b = state.boat;
-  const thrust = keys.has('shift') ? 340 : 215;
+  const thrust = state.gust > 0 ? 660 : keys.has('shift') ? 340 : 215;
+  // A counter-steer sheds momentum before accelerating in the new direction.
+  if (dx * b.vx < 0) b.vx *= Math.exp(-5 * dt);
+  if (dy * b.vy < 0) b.vy *= Math.exp(-5 * dt);
   if (active) {
     b.vx += dx * thrust * dt;
     b.vy += dy * thrust * dt * 1.35;
@@ -272,6 +298,8 @@ function update(dt) {
   state.dayT = (state.dayT + dt / 240) % 1; // a full day every 4 minutes
   if (state.screen === 'play') {
     if (!state.signaled) {
+      state.gust = Math.max(0, state.gust - dt);
+      state.recharge = Math.max(0, state.recharge - dt);
       if (state.mode === 'walk') updateWalk(dt); else updateSail(dt);
       questUpdate();
     }
@@ -287,7 +315,8 @@ function update(dt) {
   state.cam.x += (lookX - state.cam.x) * Math.min(1, dt * 3.2);
   state.cam.y += (lookY - state.cam.y) * Math.min(1, dt * 3.2);
   const { W } = renderer.size();
-  state.zoom = W < 640 ? 0.62 : 0.92;
+  const zoom = W < 640 ? 0.62 : state.mode === 'walk' && state.screen === 'play' ? 1.22 : 0.92;
+  state.zoom += (zoom - state.zoom) * Math.min(1, dt * 4);
 }
 
 // Screenshot staging: ?shot=cover|sail|tower|win frames a real moment of
