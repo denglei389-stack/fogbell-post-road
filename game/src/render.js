@@ -2,7 +2,7 @@
 // heightfield archipelago: faceted low-poly terrain, gradient sea,
 // day cycle, drifting mist, and a HUD with quest panel and route map.
 
-import { WORLD, ISLANDS, TOWERS, GEARS, DOCKS, LANDMARKS, MAIL_ROUTE, groundHeight } from './world.js';
+import { WORLD, ISLANDS, TOWERS, GEARS, DOCKS, LANDMARKS, LETTERS, SIGNAL, MAIL_ROUTE, groundHeight } from './world.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -24,20 +24,82 @@ function daylight(t) {
   };
 }
 
-function terrainColor(h, x, y, light) {
-  let c;
-  if (h < 3.5) c = [232, 214, 160];            // sand
-  else if (h < 22) c = [104, 178, 96];         // meadow
-  else if (h < 48) c = [74, 150, 84];          // hills
-  else if (h < 78) c = [96, 128, 92];          // highland
-  else if (h < 104) c = [128, 124, 116];       // rock
-  else c = [236, 240, 244];                    // misty snowcap
-  const facet = 0.92 + 0.08 * Math.sin(x * 0.021 + y * 0.017);
-  return rgb(c.map(v => clamp(v * facet * light.tint, 0, 255)));
+// Clip each triangle at the actual shore heights. Keep the projected
+// mesh in world space so camera motion and daylight never resample it.
+function terrainMesh(island) {
+  const step = 26;
+  const layers = [
+    [-11, [69, 180, 183]], [-7, [103, 207, 192]], [-3, [211, 246, 219]],
+    [-1.5, [245, 219, 161]], [3.5, [137, 194, 104]],
+    [9, [102, 176, 99]], [24, [68, 147, 92]], [48, [91, 131, 106]],
+    [78, [152, 148, 137]], [101, [233, 239, 235]],
+  ].map(([level, color]) => ({ level, color, paths: new Map() }));
+
+  function triangle(points) {
+    const high = Math.max(...points.map(p => p.h));
+    const low = Math.min(...points.map(p => p.h));
+    // A face entirely above a contour hides every lower band.
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const { level, paths } = layers[i];
+      if (high < level) continue;
+      const shade = level < 0 ? 0 : Math.round((points[0].h - points[1].h) / 4);
+      if (!paths.has(shade)) paths.set(shade, new Path2D());
+      const path = paths.get(shade);
+      let first = true;
+      function vertex(x, y, h) {
+        const sy = y * 0.62 - Math.max(h, 0);
+        if (first) path.moveTo(x, sy); else path.lineTo(x, sy);
+        first = false;
+      }
+      let prev = points[2];
+      for (const pt of points) {
+        if ((prev.h < level) !== (pt.h < level)) {
+          const t = (level - prev.h) / (pt.h - prev.h);
+          vertex(lerp(prev.x, pt.x, t), lerp(prev.y, pt.y, t), level);
+        }
+        if (pt.h >= level) vertex(pt.x, pt.y, pt.h);
+        prev = pt;
+      }
+      path.closePath();
+      if (low >= level) break;
+    }
+  }
+  const { cx, cy, rx, ry } = island;
+  let prev;
+  for (let y = cy - ry - 50; y <= cy + ry + 60; y += step) {
+    const row = [];
+    for (let x = cx - rx - 50; x <= cx + rx + 60; x += step) {
+      const i = row.length;
+      row.push({ x, y, h: groundHeight(x, y) });
+      if (!prev || !i) continue;
+      triangle([prev[i - 1], prev[i], row[i - 1]]);
+      triangle([row[i], row[i - 1], prev[i]]);
+    }
+    prev = row;
+  }
+  // Rasterize once. Re-stroking thousands of edges on every frame
+  // costs more than the height sampling it replaces in software Chrome.
+  const tile = document.createElement('canvas');
+  tile.width = (rx + 60) * 2;
+  tile.height = Math.ceil((ry + 60) * 1.24);
+  const brush = tile.getContext('2d');
+  brush.translate(tile.width / 2 - cx, tile.height / 2 - cy * 0.62);
+  brush.lineWidth = 1.25;
+  brush.lineJoin = 'round';
+  for (const { color, paths } of layers) {
+    for (const [shade, path] of paths) {
+      const tint = 1 + clamp(shade, -3, 3) * 0.038;
+      brush.fillStyle = brush.strokeStyle = rgb(color.map(v => Math.round(v * tint)));
+      brush.fill(path);
+      brush.stroke(path);
+    }
+  }
+  return { island, tile };
 }
 
 export function makeRenderer(canvas) {
   const ctx = canvas.getContext('2d');
+  const terrain = ISLANDS.map(terrainMesh);
   let W = 0, H = 0, dpr = 1;
 
   function resize() {
@@ -83,28 +145,15 @@ export function makeRenderer(canvas) {
   }
 
   function drawTerrain(state, light) {
-    const step = 34;
-    const viewW = W / state.zoom + step * 2;
-    const viewH = H / (0.62 * state.zoom) + step * 2;
-    const x0 = Math.floor((state.cam.x - viewW / 2) / step) * step;
-    const y0 = Math.floor((state.cam.y - viewH / 2) / step) * step;
-    for (let gy = y0; gy < state.cam.y + viewH / 2; gy += step) {
-      for (let gx = x0; gx < state.cam.x + viewW / 2; gx += step) {
-        const corners = [
-          [gx, gy], [gx + step, gy], [gx + step, gy + step], [gx, gy + step],
-        ].map(([x, y]) => ({ x, y, h: groundHeight(x, y) }));
-        const avg = corners.reduce((s, c) => s + c.h, 0) / 4;
-        if (avg < -4) continue; // open water: sea gradient shows through
-        ctx.beginPath();
-        corners.forEach((c, i) => {
-          const p = project(state, c.x, c.y, Math.max(0, c.h));
-          if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
-        });
-        ctx.closePath();
-        ctx.fillStyle = terrainColor(avg, gx, gy, light);
-        ctx.fill();
-      }
+    const z = state.zoom;
+    for (const { island, tile } of terrain) {
+      const { x, y } = project(state, island.cx, island.cy);
+      const w = tile.width * z, h = tile.height * z;
+      if (x + w / 2 < 0 || y + h / 2 < 0 || x - w / 2 > W || y - h / 2 > H) continue;
+      ctx.drawImage(tile, x - w / 2, y - h / 2, w, h);
     }
+    ctx.fillStyle = 'rgba(9,24,56,' + (1 - light.tint) + ')';
+    ctx.fillRect(0, 0, W, H);
   }
 
   function drawRouteBuoys(state) {
@@ -123,7 +172,15 @@ export function makeRenderer(canvas) {
     for (const pt of MAIL_ROUTE) {
       const p = project(state, pt.x, pt.y, 0);
       const bob = Math.sin(state.time * 2.2 + pt.x * 0.01) * 3;
-      ctx.fillStyle = '#e4572e';
+      const signal = pt === SIGNAL && state.ship.active;
+      if (signal) {
+        const r = 32 + 12 * Math.sin(state.time * 3);
+        ctx.strokeStyle = '#ffe099';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(p.x, p.y, r, r * 0.5, 0, 0, Math.PI * 2); ctx.stroke();
+        if (!state.signaled) label(p, 'Signal buoy', -40);
+      }
+      ctx.fillStyle = signal ? '#ffc13b' : '#e4572e';
       ctx.beginPath(); ctx.arc(p.x, p.y + bob, 6, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#fff3d6';
       ctx.beginPath(); ctx.arc(p.x, p.y + bob - 6, 3, 0, Math.PI * 2); ctx.fill();
@@ -179,14 +236,37 @@ export function makeRenderer(canvas) {
     }
   }
 
+  const labels = [];
   function label(p, text, dy = -64) {
+    labels.push({ x: p.x, y: p.y + dy, text });
+  }
+
+  function drawLabels(state) {
+    const actor = state.signaled ? state.ship : state.player;
+    const focus = project(state, actor.x, actor.y, Math.max(0, groundHeight(actor.x, actor.y)));
+    const { gap, width, size } = hudLayout();
+    const occupied = [];
     ctx.font = '600 13px system-ui, sans-serif';
-    const w = ctx.measureText(text).width + 16;
+    for (const { x, y, text } of labels) {
+      const half = ctx.measureText(text).width / 2 + 8;
+      if (x - half < 4 || x + half > W - 4 || y < 14 || y > H - 14) continue;
+      const toast = state.toast && state.time < state.toast.until;
+      if (y > H - gap - 52 - (state.prompt ? 46 : 0) - (toast ? 46 : 0)) continue;
+      if (x - half < width + gap + 4 && y < gap + 139) continue;
+      if (x + half > W - gap - size - 4 && y < gap + size + 26) continue;
+      if (Math.abs(x - focus.x) < half + 18 && y > focus.y - 75 && y < focus.y + 16) continue;
+      if (occupied.some(o => Math.abs(o.x - x) < half + o.half + 4 && Math.abs(o.y - y) < 25)) continue;
+      occupied.push({ x, y, half });
+      drawLabel(x, y, text, half);
+    }
+  }
+
+  function drawLabel(x, y, text, half) {
     ctx.fillStyle = 'rgba(10,30,42,0.72)';
-    ctx.beginPath(); ctx.roundRect(p.x - w / 2, p.y + dy - 12, w, 22, 11); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(x - half, y - 12, half * 2, 22, 11); ctx.fill();
     ctx.fillStyle = '#ffeec4';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(text, p.x, p.y + dy - 1);
+    ctx.fillText(text, x, y - 1);
   }
 
   function drawTower(state, tower, lit, light) {
@@ -267,17 +347,45 @@ export function makeRenderer(canvas) {
       ctx.fillStyle = '#ffe9a8';
       ctx.beginPath(); ctx.arc(p.x, p.y - 30 * z, 6 * z, 0, Math.PI * 2); ctx.fill();
     }
-    label(p, lm.label, -84 * z);
+    label(p, lm.label, (lm.kind === 'lighthouse' ? -140 : -84) * z);
+  }
+
+  function drawLetters(state) {
+    for (const site of LETTERS) {
+      if (state.letters.has(site.letter)) continue;
+      const p = project(state, site.x, site.y, groundHeight(site.x, site.y));
+      const y = p.y - 19 + Math.sin(state.time * 3 + site.y) * 3;
+      ctx.fillStyle = '#fff1c3';
+      ctx.strokeStyle = '#783924';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(p.x - 12, y - 8, 24, 16);
+      ctx.strokeRect(p.x - 12, y - 8, 24, 16);
+      ctx.beginPath();
+      ctx.moveTo(p.x - 12, y - 8); ctx.lineTo(p.x, y + 1); ctx.lineTo(p.x + 12, y - 8);
+      ctx.stroke();
+      ctx.fillStyle = '#de5335';
+      ctx.beginPath(); ctx.arc(p.x, y + 1, 3.2, 0, Math.PI * 2); ctx.fill();
+    }
   }
 
   function drawDock(state, dock) {
     const p = project(state, dock.x, dock.y, 0);
     const z = state.zoom;
+    const end = project(state, dock.landing.x, dock.landing.y);
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(Math.atan2(end.y - p.y, end.x - p.x));
+    const length = Math.hypot(end.x - p.x, end.y - p.y);
+    ctx.fillStyle = '#70452e';
+    ctx.fillRect(0, -9 * z, length, 18 * z);
+    ctx.fillStyle = '#d6a069';
+    for (let i = 0; i < length; i += 8 * z) ctx.fillRect(i, -10 * z, 7 * z, 20 * z);
+    ctx.restore();
     ctx.fillStyle = '#8a6844';
     ctx.fillRect(p.x - 34 * z, p.y - 6 * z, 68 * z, 12 * z);
     ctx.fillStyle = '#75552f';
     for (let i = -3; i <= 3; i++) ctx.fillRect(p.x + i * 10 * z - 1.5 * z, p.y - 6 * z, 3 * z, 12 * z);
-    label(p, dock.name, -34 * z);
+    label(p, dock.name, -92 * z);
   }
 
   function drawBoat(state, boat, big = false) {
@@ -286,6 +394,25 @@ export function makeRenderer(canvas) {
     const bob = Math.sin(state.time * 2 + boat.x * 0.01) * 2.4;
     const dir = boat.heading || 0;
     const flip = Math.cos(dir) < 0 ? -1 : 1;
+    const speed = big ? (state.signaled || MAIL_ROUTE[boat.leg] !== SIGNAL ? 140 : 0)
+      : Math.hypot(boat.vx, boat.vy);
+    if (state.screen === 'play' && speed > 15) {
+      ctx.save();
+      ctx.translate(p.x, p.y + 6);
+      ctx.scale(z, z * 0.62);
+      ctx.rotate(big ? dir : Math.atan2(boat.vy, boat.vx));
+      for (let i = 0; i < 6; i++) {
+        const t = ((state.time * 1.6 + i / 6) % 1);
+        const x = -14 - t * Math.min(speed * 0.48, 124);
+        ctx.strokeStyle = 'rgba(230,255,247,' + (0.72 * (1 - t)) + ')';
+        ctx.lineWidth = 3 - t;
+        ctx.beginPath();
+        ctx.moveTo(x - 15, -14 - 26 * t);
+        ctx.quadraticCurveTo(x + 12, 0, x - 15, 14 + 26 * t);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
     ctx.save();
     ctx.translate(p.x, p.y + bob);
     ctx.scale(flip * z, z);
@@ -406,13 +533,13 @@ export function makeRenderer(canvas) {
   }
 
   function drawMinimap(state) {
-    const size = Math.min(196, W * 0.34);
-    const x = W - size - 16, y = 16;
-    panel(x, y, size, size + 26);
+    const { size, gap } = hudLayout();
+    const x = W - size - gap, y = gap;
+    panel(x, y, size, size + 10, 0.92);
     ctx.fillStyle = '#ffeec4';
     ctx.font = '700 12px system-ui, sans-serif';
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText('✉ MAIL ROUTE MAP', x + 12, y + 14);
+    ctx.fillText(size < 175 ? 'CHART' : 'MAIL ROUTE', x + 12, y + 16);
     const mx = x + 10, my = y + 28, ms = size - 20;
     const sea = ctx.createLinearGradient(0, my, 0, my + ms);
     sea.addColorStop(0, '#2a7fa5'); sea.addColorStop(1, '#155e83');
@@ -420,15 +547,10 @@ export function makeRenderer(canvas) {
     ctx.beginPath(); ctx.roundRect(mx, my, ms, ms - 8, 8); ctx.fill();
     const px = wx => mx + (wx / WORLD.w) * ms;
     const py = wy => my + (wy / WORLD.h) * (ms - 8);
-    for (const isl of ISLANDS) {
-      ctx.fillStyle = '#7fc46f';
-      ctx.beginPath();
-      ctx.ellipse(px(isl.cx), py(isl.cy), (isl.rx / WORLD.w) * ms, (isl.ry / WORLD.h) * (ms - 8), 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#a8d98d';
-      ctx.beginPath();
-      ctx.ellipse(px(isl.cx), py(isl.cy), (isl.rx / WORLD.w) * ms * 0.55, (isl.ry / WORLD.h) * (ms - 8) * 0.55, 0, 0, Math.PI * 2);
-      ctx.fill();
+    for (const { island, tile } of terrain) {
+      const w = tile.width * ms / WORLD.w;
+      const h = tile.height * (ms - 8) / (0.62 * WORLD.h);
+      ctx.drawImage(tile, px(island.cx) - w / 2, py(island.cy) - h / 2, w, h);
     }
     // Route
     ctx.save();
@@ -455,6 +577,17 @@ export function makeRenderer(canvas) {
       ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center';
       ctx.fillText('⚙', px(gear.x), py(gear.y));
     }
+    for (const dock of DOCKS) {
+      ctx.fillStyle = '#f8e6ba';
+      ctx.fillRect(px(dock.x) - 2, py(dock.y) - 2, 4, 4);
+    }
+    if (state.target) {
+      ctx.strokeStyle = '#ffdc69';
+      ctx.lineWidth = 2.3;
+      ctx.beginPath();
+      ctx.arc(px(state.target.x), py(state.target.y), 9 + Math.sin(state.time * 3), 0, Math.PI * 2);
+      ctx.stroke();
+    }
     const focus = state.mode === 'sail' ? state.boat : state.player;
     ctx.fillStyle = '#fff';
     ctx.strokeStyle = '#d95436'; ctx.lineWidth = 2.4;
@@ -462,53 +595,80 @@ export function makeRenderer(canvas) {
     if (state.ship.active) {
       ctx.fillStyle = '#ffd76a';
       ctx.font = '13px system-ui, sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('⛵', px(state.ship.x), py(state.ship.y));
+      ctx.fillText('▲', px(state.ship.x), py(state.ship.y));
     }
     ctx.fillStyle = '#ffeec4';
     ctx.font = '700 11px system-ui, sans-serif'; ctx.textAlign = 'right';
-    ctx.fillText('N ↑', x + size - 10, y + 14);
+    ctx.fillText('N ↑', x + size - 10, y + 16);
+  }
+
+  function hudLayout() {
+    const small = W < 640 || H < 500;
+    const gap = small ? 9 : 16;
+    const size = small ? clamp(W * 0.31, 104, 144) : 196;
+    const width = Math.min(342, W - size - gap * 3);
+    return { small, gap, size, width };
+  }
+
+  function message(text, bottom, highlight) {
+    const { small, gap } = hudLayout();
+    ctx.font = '700 ' + (small ? 13 : 16) + 'px system-ui, sans-serif';
+    const w = Math.min(W - gap * 2, ctx.measureText(text).width + 36);
+    panel((W - w) / 2, bottom - 38, w, 38, 0.91);
+    ctx.fillStyle = highlight ? '#ffd76a' : '#fff6e0';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, W / 2, bottom - 19, w - 18);
   }
 
   function drawHud(state) {
-    // Quest panel (top-left).
-    const qw = Math.min(360, W - 240);
-    panel(16, 16, Math.max(250, qw), 118);
-    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = '#ffd76a';
-    ctx.font = '800 17px system-ui, sans-serif';
-    ctx.fillText('✉ Fogbell Post Road', 32, 44);
-    ctx.fillStyle = '#fff6e0';
-    ctx.font = '600 14.5px system-ui, sans-serif';
-    wrapText(state.questText, 32, 68, Math.max(220, qw - 32), 19, 2);
-    ctx.fillStyle = '#bfe3ee';
-    ctx.font = '600 13px system-ui, sans-serif';
-    const bells = TOWERS.map(t => state.towersLit.has(t.id) ? '♪' : '○').join(' ');
-    ctx.fillText(`Fogbells ${bells}   ⚙ Gears ${state.gears}`, 32, 122);
+    const { small, gap, width } = hudLayout();
+    const left = gap + 14;
+    const height = small ? 123 : 117;
+    panel(gap, gap, width, height, 0.92);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffda81';
+    ctx.font = '800 ' + (small ? 15 : 18) + 'px Georgia, serif';
+    ctx.fillText('Fogbell Post Road', left, gap + 22, width - 58);
+    ctx.fillStyle = '#fef8e7';
+    ctx.font = '600 ' + (small ? 13 : 15) + 'px system-ui, sans-serif';
+    wrapText(state.questText, left, gap + 48, width - 28, small ? 16 : 20, 3);
+    ctx.fillStyle = '#9fdcd9';
+    ctx.font = '700 12px system-ui, sans-serif';
+    ctx.fillText(`Bells  ${state.bellsLit}/3     Gears  ${state.gears}     Letters  ${state.letters.size}/${LETTERS.length}`,
+      left, gap + height - 18, width - 28);
 
-    // Controls (bottom-left) and context prompt (bottom-centre).
-    panel(16, H - 58, Math.min(470, W - 32), 42, 0.66);
-    ctx.fillStyle = '#e8f4f8';
-    ctx.font = '600 13px system-ui, sans-serif';
-    ctx.fillText(state.mode === 'sail'
-      ? 'WASD / Arrows — sail    E — step ashore at a dock    Shift — full sail'
-      : 'WASD / Arrows — walk    E — interact / board boat    Shift — run    M — mute', 30, H - 31);
-    if (state.prompt) {
-      ctx.font = '700 16px system-ui, sans-serif';
-      const w = ctx.measureText(state.prompt).width + 36;
-      panel(W / 2 - w / 2, H - 118, w, 40, 0.88);
-      ctx.fillStyle = '#ffe9a8'; ctx.textAlign = 'center';
-      ctx.fillText(state.prompt, W / 2, H - 92);
-      ctx.textAlign = 'left';
-    }
-    if (state.toast && state.time < state.toast.until) {
-      ctx.font = '700 17px system-ui, sans-serif';
-      const w = ctx.measureText(state.toast.text).width + 40;
-      panel(W / 2 - w / 2, 84, w, 42, 0.9);
-      ctx.fillStyle = '#fff6e0'; ctx.textAlign = 'center';
-      ctx.fillText(state.toast.text, W / 2, 111);
-      ctx.textAlign = 'left';
+    // The brass compass always points at the gold ring on the chart.
+    if (state.target) {
+      const focus = state.mode === 'sail' ? state.boat : state.player;
+      const dx = state.target.x - focus.x, dy = state.target.y - focus.y;
+      ctx.save();
+      ctx.translate(gap + width - 23, gap + 22);
+      ctx.rotate(Math.atan2(dy * 0.62, dx));
+      ctx.strokeStyle = '#996f39'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(0, 0, 13, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#ffd76a';
+      ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(-6, 6); ctx.lineTo(-3, 0);
+      ctx.lineTo(-6, -6); ctx.closePath(); ctx.fill();
+      ctx.restore();
     }
     drawMinimap(state);
+    const bottom = H - gap;
+    if (!state.signaled) {
+      const move = state.mode === 'sail' ? 'sail' : 'walk';
+      const controls = small ? 'WASD ' + move + '   ·   E act   ·   Shift boost   ·   M mute'
+        : 'WASD / arrows to ' + move + '     ·     E or click to interact     ·     Shift to speed up     ·     M to mute';
+      ctx.font = '600 ' + (small ? 12 : 13) + 'px system-ui, sans-serif';
+      const w = Math.min(W - gap * 2, ctx.measureText(controls).width + 34);
+      panel((W - w) / 2, bottom - 36, w, 36, 0.84);
+      ctx.fillStyle = '#e8f4f8';
+      ctx.textAlign = 'center';
+      ctx.fillText(controls, W / 2, bottom - 18, w - 22);
+    }
+    if (state.prompt) message(state.prompt, bottom - 44, true);
+    if (state.toast && state.time < state.toast.until) {
+      message(state.toast.text, bottom - (state.prompt ? 90 : 44), false);
+    }
   }
 
   function wrapText(text, x, y, maxW, lineH, maxLines) {
@@ -525,27 +685,38 @@ export function makeRenderer(canvas) {
     if (line && lines < maxLines) ctx.fillText(line, x, y + lines * lineH);
   }
 
-  function drawTitle(state, light) {
-    ctx.fillStyle = `rgba(8,26,40,${state.screen === 'title' ? 0.34 : 0.52})`;
+  function drawTitle(state) {
+    const won = state.screen === 'win';
+    const w = Math.min(W - 28, 510);
+    const y = won ? Math.min(H / 2, 145) : H / 2;
+    ctx.fillStyle = 'rgba(8,26,40,0.3)';
     ctx.fillRect(0, 0, W, H);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffd76a';
-    ctx.font = '800 54px Georgia, serif';
-    ctx.fillText(state.screen === 'win' ? 'The Mail Came Home' : 'Fogbell Post Road', W / 2, H * 0.30);
-    ctx.fillStyle = '#fff6e0';
-    ctx.font = '600 19px system-ui, sans-serif';
-    const lines = state.screen === 'win'
-      ? ['All three fogbells ring across the archipelago.', 'The lost mail ship follows their song into Gull Harbor.', '', `Voyage time ${state.winTime} · Press R to sail again`]
-      : ['The mail ship is lost in the northern mist.', 'Sail the archipelago, mend the three fogbell towers,', 'and ring the lost ship home.', '',
-         'WASD walk · E interact & board · Shift run / full sail', 'Press Enter or click to begin'];
-    lines.forEach((line, i) => ctx.fillText(line, W / 2, H * 0.30 + 46 + i * 28));
-    ctx.textAlign = 'left';
+    panel((W - w) / 2, y - 127, w, 254, 0.89);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    function line(text, offset, font, color = '#fff6e0') {
+      ctx.font = font;
+      ctx.fillStyle = color;
+      ctx.fillText(text, W / 2, y + offset, w - 36);
+    }
+    line(won ? 'GULL HARBOR   /   3 OF 3 BELLS' : 'GULL HARBOR   /   NORTH SEA', -93,
+      '700 12px system-ui, sans-serif', '#9fdcd9');
+    line(won ? 'The Mail Came Home' : 'Fogbell Post Road', -48, '800 43px Georgia, serif', '#ffda81');
+    const body = '500 16px system-ui, sans-serif';
+    line(won ? 'The three bells echo across the islands.' : 'A mail ship is lost in the mist.', 0, body);
+    const mail = state.letters.size === LETTERS.length
+      ? 'Every lost letter delivered. Master postkeeper!'
+      : `Lost letters delivered: ${state.letters.size} of ${LETTERS.length}`;
+    line(won ? mail : 'Mend three bells and signal the ship home.', 23, body);
+    line(won ? 'Voyage time  ' + state.winTime : 'WASD to move   ·   E or click to interact', 58, body, '#9fdcd9');
+    line(won ? 'Press R to sail again' : 'Press Enter or click to begin', 96,
+      '700 17px system-ui, sans-serif', '#ffda81');
   }
 
   function draw(state) {
     const light = daylight(state.dayT);
     drawSea(state, light);
     drawTerrain(state, light);
+    labels.length = 0;
     drawRouteBuoys(state);
     for (const dock of DOCKS) drawDock(state, dock);
     // Depth-sorted world objects.
@@ -556,16 +727,19 @@ export function makeRenderer(canvas) {
     for (const gear of GEARS) drawables.push({ y: gear.y, fn: () => drawGear(state, gear) });
     drawables.push({ y: state.boat.y, fn: () => drawBoat(state, state.boat) });
     if (state.ship.active) drawables.push({ y: state.ship.y, fn: () => drawBoat(state, state.ship, true) });
-    drawables.push({ y: state.player.y, fn: () => drawCharacter(state) });
     drawables.sort((a, b) => a.y - b.y);
     for (const d of drawables) d.fn();
+    drawLetters(state);
+    drawCharacter(state);
     drawMist(state, light);
     if (light.sun < 0.35) {
       ctx.fillStyle = `rgba(10,18,44,${(0.35 - light.sun) * 0.55})`;
       ctx.fillRect(0, 0, W, H);
     }
-    drawHud(state);
-    if (state.screen !== 'play') drawTitle(state, light);
+    if (state.screen === 'play') {
+      drawLabels(state);
+      drawHud(state);
+    } else drawTitle(state);
   }
 
   return { draw, resize, size: () => ({ W, H }) };

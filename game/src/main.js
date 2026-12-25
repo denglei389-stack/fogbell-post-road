@@ -3,7 +3,7 @@
 // Sail to three islands, find a brass gear on each shore, mend each
 // fogbell tower, then ring the ship home along the buoy route.
 
-import { WORLD, TOWERS, GEARS, DOCKS, MAIL_ROUTE, START, BOAT_START, groundHeight, scatterProps } from './world.js';
+import { WORLD, TOWERS, GEARS, DOCKS, LETTERS, SIGNAL, MAIL_ROUTE, START, BOAT_START, groundHeight, scatterProps } from './world.js';
 import { makeRenderer } from './render.js';
 import { initAudio, toggleMute, sfx } from './audio.js';
 
@@ -26,6 +26,7 @@ const state = {
   props: scatterProps(),
   gears: 0,
   gearsTaken: new Set(),
+  letters: new Set(),
   towersLit: new Set(),
   bellsLit: 0,
   questText: '',
@@ -33,13 +34,16 @@ const state = {
   toast: null,
   startedAt: null,
   winTime: '',
-  repair: null,
+  dock: DOCKS[0],
+  target: null,
+  signaled: false,
 };
 
 const keys = new Set();
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
+  if (e.repeat) return;
   keys.add(k);
   initAudio();
   if (state.screen === 'title' && (k === 'enter' || k === ' ')) startGame();
@@ -48,16 +52,17 @@ addEventListener('keydown', e => {
   else if (k === 'm') toast(toggleMute() ? 'Sound off' : 'Sound on');
 });
 addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => keys.clear());
 canvas.addEventListener('pointerdown', () => {
   initAudio();
   if (state.screen === 'title') startGame();
+  else if (state.screen === 'play') interact();
 });
 
 function startGame() {
   state.screen = 'play';
   state.startedAt = state.time;
-  toast('Find a brass gear on each island shore ⚙');
-  say('The mail ship is lost. Mend the three fogbell towers.');
+  toast('Walk north with W. Press E by the boat.');
 }
 
 function say(text) { statusEl.textContent = text; }
@@ -66,17 +71,32 @@ function toast(text) {
   say(text);
 }
 
+function guide(target, text) {
+  state.target = target;
+  state.questText = text;
+}
+
 function questUpdate() {
-  if (state.screen === 'win') {
-    state.questText = 'Quest complete — the mail ship is home. Press R to sail again.';
-  } else if (state.bellsLit >= 3) {
-    state.questText = 'All fogbells ring! Follow the golden route — the mail ship is coming home.';
-  } else {
-    const next = TOWERS.find(t => !state.towersLit.has(t.id));
-    state.questText = state.gears > 0
-      ? `Carry the gear to the ${next.name} on ${next.island} and press E to mend it. (${state.bellsLit}/3 bells)`
-      : `Sail to ${next.island}, find its brass gear ⚙ on the shore, mend the ${next.name}. (${state.bellsLit}/3)`;
+  if (state.screen === 'win') return guide(null, 'The mail ship is home.');
+  if (state.signaled) return guide(null, 'Signal received! Watch the ship sail home.');
+  const { boat, dock, gearsTaken, towersLit } = state;
+  const missing = g => !gearsTaken.has(g.id);
+  const broken = t => !towersLit.has(t.id);
+  if (state.mode === 'walk') {
+    const gear = GEARS.find(g => g.dock === dock.id && missing(g));
+    const tower = TOWERS.find(t => t.dock === dock.id && broken(t));
+    if (gear) return guide(gear, 'Collect the brass gear on this shore.');
+    if (tower && state.gears) return guide(tower, 'Mend the ' + tower.name + ' with E.');
+    if (tower) return guide(boat, 'Sail to another shore for a spare gear.');
+    return guide(boat, dock === DOCKS[0] ? 'Walk to the boat. Press E to board.' : 'Return to your boat and press E.');
   }
+  if (state.bellsLit === TOWERS.length) return guide(SIGNAL, 'Sail to the gold buoy. Press E to signal.');
+  // Gears are interchangeable. A shore with an uncollected gear remains
+  // useful even if the player already fixed its bell with a spare.
+  const options = DOCKS.filter(d => GEARS.some(g => g.dock === d.id && missing(g))
+    || (state.gears && TOWERS.some(t => t.dock === d.id && broken(t))));
+  const next = nearest(options, boat.x, boat.y, Infinity);
+  guide(next, 'Sail to ' + next.name + '. Press E to land.');
 }
 
 function nearest(list, x, y, maxDist) {
@@ -88,39 +108,55 @@ function nearest(list, x, y, maxDist) {
   return best;
 }
 
-function interact() {
-  if (state.screen !== 'play') return;
+// The prompt and the action use the exact same target and reach.
+function action() {
+  if (state.screen !== 'play' || state.signaled) return null;
   if (state.mode === 'sail') {
-    const dock = nearest(DOCKS, state.boat.x, state.boat.y, 150);
-    if (!dock) { toast('Sail close to a dock to step ashore'); sfx.denied(); return; }
-    state.mode = 'walk';
-    // Step onto the nearest dry land beside the dock.
-    let placed = false;
-    for (let r = 20; r < 320 && !placed; r += 14) {
-      for (let a = 0; a < Math.PI * 2; a += 0.35) {
-        const x = dock.x + Math.cos(a) * r, y = dock.y + Math.sin(a) * r;
-        if (groundHeight(x, y) > 3) { state.player.x = x; state.player.y = y; placed = true; break; }
-      }
+    const { x, y } = state.boat;
+    if (state.bellsLit === TOWERS.length && Math.hypot(x - SIGNAL.x, y - SIGNAL.y) < 160) {
+      return { signal: true, text: 'E  ·  Signal the mail ship' };
     }
-    if (!placed) { state.player.x = dock.x; state.player.y = dock.y; }
-    sfx.board();
-    toast(`Ashore at ${dock.name}`);
-    return;
+    const dock = nearest(DOCKS, x, y, 150);
+    return dock && { dock, text: 'E  ·  Land at ' + dock.name };
   }
-  const p = state.player;
-  const gear = nearest(GEARS.filter(g => !state.gearsTaken.has(g.id)), p.x, p.y, 78);
-  if (gear) {
+  const { x, y } = state.player;
+  const gear = nearest(GEARS.filter(g => !state.gearsTaken.has(g.id)), x, y, 78);
+  if (gear) return { gear, text: 'E  ·  Pick up brass gear' };
+  const tower = nearest(TOWERS.filter(t => !state.towersLit.has(t.id)), x, y, 105);
+  if (tower) return { tower, text: state.gears ? 'E  ·  Mend the fogbell' : 'Bring a brass gear here' };
+  const letter = nearest(LETTERS.filter(l => !state.letters.has(l.letter)), x, y, 74);
+  if (letter) return { letter, text: 'E  ·  Recover the ' + letter.letter + ' letter' };
+  if (Math.hypot(state.boat.x - x, state.boat.y - y) < 130)
+    return { board: true, text: 'E  ·  Board the sailboat' };
+  return null;
+}
+
+function interact() {
+  if (state.screen !== 'play' || state.signaled) return;
+  const { signal, dock, gear, tower, letter, board } = action() || {};
+  if (signal) {
+    state.signaled = true;
+    state.boat.vx = state.boat.vy = 0;
+    sfx.bell(2);
+    toast('Signal sent! The way home is clear.');
+  } else if (dock) {
+    state.mode = 'walk';
+    state.dock = dock;
+    // Snap the hull as well as the passenger, even at the outer edge
+    // of the landing zone. Each dry landing is within boarding range.
+    Object.assign(state.boat, { x: dock.x, y: dock.y, vx: 0, vy: 0 });
+    Object.assign(state.player, dock.landing, { moving: false });
+    sfx.board();
+    toast(dock !== DOCKS[0] && !state.letters.size
+      ? 'Optional: find letters at old landmarks.' : 'Ashore at ' + dock.name);
+  } else if (gear) {
     state.gearsTaken.add(gear.id);
     state.gears++;
     sfx.pickup();
-    toast(`Picked up a brass gear ⚙ (${state.gears} carried)`);
-    questUpdate();
-    return;
-  }
-  const tower = nearest(TOWERS.filter(t => !state.towersLit.has(t.id)), p.x, p.y, 105);
-  if (tower) {
-    if (state.gears <= 0) {
-      toast(`The ${tower.name} needs a brass gear ⚙ — search this island's shore`);
+    toast('Brass gear collected');
+  } else if (tower) {
+    if (!state.gears) {
+      toast(state.questText);
       sfx.denied();
       return;
     }
@@ -128,39 +164,29 @@ function interact() {
     state.towersLit.add(tower.id);
     state.bellsLit++;
     sfx.bell(state.bellsLit - 1);
-    if (state.bellsLit >= 3) {
+    if (state.bellsLit === TOWERS.length) {
       state.ship.active = true;
-      state.ship.leg = 0;
-      toast('♪♪♪ All fogbells ring — the mail ship answers!');
-    } else {
-      toast(`♪ The ${tower.name} rings again! (${state.bellsLit}/3)`);
-    }
-    questUpdate();
+      toast('All bells ring! Sail to the gold buoy.');
+    } else toast(tower.name + ' rings again!');
+  } else if (letter) {
+    state.letters.add(letter.letter);
+    sfx.pickup();
+    toast('“' + letter.note + '”');
+  } else if (board) {
+    state.mode = 'sail';
+    Object.assign(state.player, { x: state.boat.x, y: state.boat.y, moving: false });
+    sfx.board();
+    toast(state.ship.active ? 'Meet the ship at the gold buoy.' : 'Choose any island. Shift for full sail.');
+  } else {
+    toast(state.questText);
     return;
   }
-  if (Math.hypot(state.boat.x - p.x, state.boat.y - p.y) < 130) {
-    state.mode = 'sail';
-    sfx.board();
-    toast('Aboard! WASD to sail, Shift for full sail');
-  }
+  questUpdate();
+  promptUpdate();
 }
 
 function promptUpdate() {
-  state.prompt = '';
-  if (state.screen !== 'play') return;
-  if (state.mode === 'sail') {
-    const dock = nearest(DOCKS, state.boat.x, state.boat.y, 150);
-    if (dock) state.prompt = `E — step ashore at ${dock.name}`;
-    return;
-  }
-  const p = state.player;
-  if (nearest(GEARS.filter(g => !state.gearsTaken.has(g.id)), p.x, p.y, 78)) {
-    state.prompt = 'E — pick up the brass gear ⚙';
-  } else if (nearest(TOWERS.filter(t => !state.towersLit.has(t.id)), p.x, p.y, 105)) {
-    state.prompt = state.gears > 0 ? 'E — mend the fogbell with a gear ⚙' : 'This fogbell needs a brass gear ⚙';
-  } else if (Math.hypot(state.boat.x - p.x, state.boat.y - p.y) < 130) {
-    state.prompt = 'E — board the sailboat ⛵';
-  }
+  state.prompt = action()?.text || '';
 }
 
 function inputVector() {
@@ -198,8 +224,10 @@ function updateSail(dt) {
     b.vy += dy * thrust * dt * 1.35;
     b.heading = Math.atan2(dy, dx);
   }
-  b.vx *= Math.pow(0.32, dt);
-  b.vy *= Math.pow(0.32, dt);
+  // Shorter coast when the helm is released, for precise docking.
+  const drag = Math.pow(active ? 0.32 : 0.018, dt);
+  b.vx *= drag;
+  b.vy *= drag;
   const nx = b.x + b.vx * dt;
   const ny = b.y + b.vy * dt;
   // Sail on water; shoals and beaches stop the hull gently.
@@ -214,11 +242,13 @@ function updateSail(dt) {
 function updateShip(dt) {
   const ship = state.ship;
   if (!ship.active || state.screen === 'win') return;
-  const target = MAIL_ROUTE[Math.min(ship.leg + 1, MAIL_ROUTE.length - 1)];
+  if (MAIL_ROUTE[ship.leg] === SIGNAL && !state.signaled) return;
+  const target = MAIL_ROUTE[ship.leg + 1];
   const dx = target.x - ship.x, dy = target.y - ship.y;
   const dist = Math.hypot(dx, dy);
-  const speed = 128;
-  if (dist < 26) {
+  const speed = state.signaled ? 180 : 128;
+  if (dist <= speed * dt) {
+    ship.x = target.x; ship.y = target.y;
     ship.leg++;
     if (ship.leg >= MAIL_ROUTE.length - 1) {
       state.screen = 'win';
@@ -241,15 +271,19 @@ function update(dt) {
   state.time += dt;
   state.dayT = (state.dayT + dt / 240) % 1; // a full day every 4 minutes
   if (state.screen === 'play') {
-    if (state.mode === 'walk') updateWalk(dt); else updateSail(dt);
+    if (!state.signaled) {
+      if (state.mode === 'walk') updateWalk(dt); else updateSail(dt);
+      questUpdate();
+    }
     updateShip(dt);
     promptUpdate();
     gullTimer -= dt;
     if (gullTimer < 0) { gullTimer = 7 + Math.random() * 9; sfx.gull(); }
   }
-  const focus = state.mode === 'sail' ? state.boat : state.player;
+  const focus = state.signaled ? state.ship : state.mode === 'sail' ? state.boat : state.player;
   const lookX = state.screen === 'title' ? 1300 : focus.x;
-  const lookY = state.screen === 'title' ? 1500 : focus.y;
+  // Leave sky above the returning ship for the voyage summary.
+  const lookY = state.screen === 'title' ? 1500 : focus.y - (state.signaled ? 185 : 0);
   state.cam.x += (lookX - state.cam.x) * Math.min(1, dt * 3.2);
   state.cam.y += (lookY - state.cam.y) * Math.min(1, dt * 3.2);
   const { W } = renderer.size();
@@ -272,15 +306,15 @@ function stageShot(name) {
     state.boat.x = 1300; state.boat.y = 1300; state.boat.heading = -0.6;
     state.player.x = 1300; state.player.y = 1300;
     state.cam.x = 1300; state.cam.y = 1240;
-    state.gears = 1;
-    state.toast = { text: 'Full sail for Pinewood Isle ⛵', until: 9999 };
+    state.toast = { text: 'Choose any island. Shift for full sail.', until: 9999 };
   } else if (name === 'tower') {
     state.dayT = 0.78;
+    state.dock = DOCKS[1];
     state.towersLit.add('pine-tower');
     state.bellsLit = 1;
     state.gearsTaken.add('gear-pine');
     state.player.x = 545; state.player.y = 1090;
-    state.boat.x = 880; state.boat.y = 1280;
+    state.boat.x = 880; state.boat.y = 1330;
     state.cam.x = 500; state.cam.y = 1040;
     state.toast = { text: '♪ The Pinewood Fogbell rings again! (1/3)', until: 9999 };
   } else if (name === 'win') {
@@ -289,7 +323,8 @@ function stageShot(name) {
     GEARS.forEach(g => state.gearsTaken.add(g.id));
     state.bellsLit = 3;
     state.ship.active = true;
-    state.ship.x = 1290; state.ship.y = 1620; state.ship.heading = Math.PI / 2;
+    state.signaled = true;
+    state.ship.x = 1300; state.ship.y = 1835; state.ship.heading = Math.PI / 2;
     state.mode = 'sail';
     state.boat.x = 1120; state.boat.y = 1700; state.boat.heading = 0.7;
     state.player.x = 1120; state.player.y = 1700;

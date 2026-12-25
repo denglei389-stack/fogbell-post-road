@@ -7,15 +7,15 @@
 An original open-world island adventure in the browser. You are the Gull
 Harbor postkeeper; the mail ship is lost in the northern mist. Sail the
 archipelago, find a brass gear on each island shore, mend the three
-fogbell towers, and ring the lost ship home along the buoy route.
+fogbell towers, and signal the lost ship at the golden buoy to guide it home.
 
 ## Play
 
-Serve `game/` with any static HTTP server (or `node serve.ts`) and open
-`game/index.html`. No build step, no network requests, keyboard + mouse.
+Serve `game/` with any static HTTP server (or `node serve.ts`) and open the
+server root in Chrome. No build step or external requests, keyboard + mouse.
 
 - **WASD / Arrows** — walk / sail
-- **E** — interact: pick up gears, mend fogbells, board the boat, step ashore
+- **E / click** — board, land at a dock, collect gears or letters, repair a bell, signal the ship
 - **Shift** — run / full sail
 - **M** — mute
 
@@ -25,7 +25,18 @@ Four regions in one continuous 2600×2600 world: Gull Harbor (home),
 Pinewood Isle (west), the Bellrocks (east) and the Misty Crown (north).
 Cross on foot and by sailboat, follow the dashed mail route on the map,
 watch the day cycle and the drifting mist, and finish the quest chain:
-three gears, three bells, one ship coming home.
+three gears, three bells, one ship coming home. Visit the islands in any
+order. The compass and gold ring mark the current objective. After the
+third repair, sail to the gold buoy and press E. Recovering letters at
+the ruin, Bell arch and Mist shrine is optional.
+
+## Local regression test
+
+With `node serve.ts` running, use `python tests/voyage.py` in a second
+terminal with Python Playwright installed. Set `CHROME` to your Chromium
+executable if it is outside `/usr/bin/chromium`. This test drives the
+game with keyboard and mouse at two viewport sizes. Game players need
+neither Python nor Playwright.
 
 ## Layout
 
