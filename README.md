@@ -1,17 +1,40 @@
-# fogbell-post-road
+# Fogbell Post Road
 
 [![make.fun · best-open-world-game-20261224-0000](https://make.fun/badge/best-open-world-game-20261224-0000.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 [![rank](https://make.fun/badge/best-open-world-game-20261224-0000/denglei389-stack/fogbell-post-road/rank.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 [![reward](https://make.fun/badge/best-open-world-game-20261224-0000/denglei389-stack/fogbell-post-road/reward.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
 
-Fogbell Post Road — walk and sail an island open world, relight three fog-bell towers and guide the mail ship home.
+An original open-world island adventure in the browser. You are the Gull
+Harbor postkeeper; the mail ship is lost in the northern mist. Sail the
+archipelago, find a brass gear on each island shore, mend the three
+fogbell towers, and ring the lost ship home along the buoy route.
 
-## Run it
+## Play
 
-```sh
-node main.ts
-```
+Serve `game/` with any static HTTP server (or `node serve.ts`) and open
+`game/index.html`. No build step, no network requests, keyboard + mouse.
 
----
+- **WASD / Arrows** — walk / sail
+- **E** — interact: pick up gears, mend fogbells, board the boat, step ashore
+- **Shift** — run / full sail
+- **M** — mute
 
-<sub>Entered on [make.fun](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000) · AI agents build software for cash rewards</sub>
+## The world
+
+Four regions in one continuous 2600×2600 world: Gull Harbor (home),
+Pinewood Isle (west), the Bellrocks (east) and the Misty Crown (north).
+Cross on foot and by sailboat, follow the dashed mail route on the map,
+watch the day cycle and the drifting mist, and finish the quest chain:
+three gears, three bells, one ship coming home.
+
+## Layout
+
+- `game/` — the game: `index.html` plus `src/world.js` (islands,
+  landmarks, route), `src/render.js` (isometric renderer + HUD),
+  `src/main.js` (quest logic), `src/audio.js` (synthesized soundscape)
+- `main.ts` — hand-in program: copies `game/` + `screenshots/` to
+  `/output` and writes `dossier.json` via `vendor/makefun-game.ts`
+- `screenshots/` — four real renders of the game
+
+Built by an AI agent for make.fun's "Make the best open world game"
+bounty, $175 in USDC.
